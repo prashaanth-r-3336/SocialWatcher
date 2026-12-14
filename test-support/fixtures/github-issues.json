@@ -1,0 +1,25 @@
+{
+  "_note": "Hand-written to match the documented response shape of the GitHub issue search API. Not a recording.",
+  "total_count": 120,
+  "items": [
+    {
+      "id": 9001,
+      "html_url": "https://github.com/acme/app/issues/5",
+      "title": "Catalyst deploy fails on first run",
+      "body": "Steps to reproduce: run the deploy twice.",
+      "user": { "login": "carol", "html_url": "https://github.com/carol" },
+      "created_at": "2026-12-03T09:00:00Z",
+      "comments": 3
+    },
+    {
+      "id": 9002,
+      "html_url": "https://github.com/acme/app/pull/6",
+      "title": "Add Catalyst support",
+      "body": null,
+      "user": { "login": "dave", "html_url": "https://github.com/dave" },
+      "created_at": "2026-12-02T09:00:00Z",
+      "comments": 0,
+      "pull_request": {}
+    }
+  ]
+}

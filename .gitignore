@@ -1,0 +1,28 @@
+node_modules/
+.env
+.env.*
+*.local.json
+.DS_Store
+*.log
+
+# Catalyst project pointers and runtime config: never commit
+.catalystrc
+**/catalyst-config.json
+appsail/app-config.json
+appsail/runtime-env.json
+appsail/public/
+appsail/fn/
+
+appsail-build/
+catalyst.json
+.catalystrc
+.env.appsail.local
+functions/
+
+# Keys, certificates and agent state: never commit
+*.pem
+*.key
+*.p12
+*-tokens.json
+.claude/
+.playwright-mcp/

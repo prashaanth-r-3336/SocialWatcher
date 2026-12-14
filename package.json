@@ -1,0 +1,16 @@
+{
+  "name": "socialwatcher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Brand and topic watcher on Zoho Catalyst with pluggable sources",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "scan-secrets": "node scripts/scan-secrets.js",
+    "live-check": "node scripts/live-check.js",
+    "build:appsail": "node scripts/build-appsail.js",
+    "start": "node app/server.js"
+  }
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SocialWatcher</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>SocialWatcher</h1>
+    <span id="who"></span>
+    <a id="signout" href="#" hidden>Sign out</a>
+  </header>
+  <main>
+    <aside>
+      <h2>Brands</h2>
+      <ul id="brands"></ul>
+    </aside>
+    <section>
+      <div id="empty" hidden>No brand yet. Ask an admin to add one.</div>
+      <div id="view" hidden>
+        <div class="bar">
+          <h2 id="brand-name"></h2>
+          <button id="scan" type="button" hidden>Scan now</button>
+          <span id="scan-msg" role="status"></span>
+        </div>
+        <p id="terms" class="muted"></p>
+        <nav id="tabs"></nav>
+        <input id="q" type="search" placeholder="Search these results" maxlength="100" aria-label="Search">
+        <p id="attribution" class="muted"></p>
+        <ul id="items"></ul>
+        <button id="more" type="button" hidden>Load more</button>
+        <h3>Recent scans</h3>
+        <table id="runs"><thead><tr><th>Source</th><th>Term</th><th>Status</th><th>Found</th><th>New</th></tr></thead><tbody></tbody></table>
+      </div>
+      <section id="members" hidden>
+        <h3>Members</h3>
+        <p class="muted">Add an email address, then ask that person to open this page and sign in with Zoho. Access follows the verified address.</p>
+        <table id="member-list"><thead><tr><th>Person</th><th>Role</th><th></th></tr></thead><tbody></tbody></table>
+        <form id="member-form" autocomplete="off">
+          <input id="member-email" type="email" maxlength="254" placeholder="name@company.com" aria-label="Email address" required>
+          <select id="member-role" aria-label="Role"><option value="viewer">viewer</option><option value="admin">admin</option></select>
+          <button type="submit">Add or change</button>
+        </form>
+        <p id="member-msg" role="status"></p>
+      </section>
+      <section id="health" hidden>
+        <h3>Source health</h3>
+        <p class="muted">From this team's last 200 scan runs. Keys show only whether they are set.</p>
+        <table id="health-list"><thead><tr><th>Source</th><th>State</th><th>Key</th><th>Last run</th><th>Last success</th><th>Last error / paused until</th></tr></thead><tbody></tbody></table>
+      </section>
+      <section id="activity" hidden>
+        <h3>Activity</h3>
+        <p class="muted">The last 50 admin actions in this team.</p>
+        <table id="audit-list"><thead><tr><th>When</th><th>Who</th><th>What</th><th>About</th></tr></thead><tbody></tbody></table>
+      </section>
+      <p id="signin" hidden><a href="/__catalyst/auth/login">Sign in with Zoho</a></p>
+      <p id="error" role="alert"></p>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

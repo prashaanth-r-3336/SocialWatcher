@@ -1,0 +1,11 @@
+node_modules
+.git
+.env
+.env.*
+*.local.json
+.catalystrc
+catalyst.json
+**/catalyst-config.json
+test
+docs
+.claude

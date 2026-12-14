@@ -1,0 +1,21 @@
+{
+  "_note": "Hand-written to match the documented response shape of YouTube Data API search.list. Not a recording.",
+  "kind": "youtube#searchListResponse",
+  "nextPageToken": "CAUQAA",
+  "items": [
+    {
+      "id": { "kind": "youtube#video", "videoId": "abc123XYZ_-" },
+      "snippet": {
+        "publishedAt": "2026-12-04T12:00:00Z",
+        "channelId": "UCexample123",
+        "title": "Zoho Catalyst &amp; Slate: a quick tour",
+        "description": "We build a small app. It&#39;s fast.",
+        "channelTitle": "Dev Channel"
+      }
+    },
+    {
+      "id": { "kind": "youtube#channel", "channelId": "UCother" },
+      "snippet": { "title": "A channel result that is not a video" }
+    }
+  ]
+}
