@@ -12,8 +12,8 @@
 //
 // Values are never escaped, they are refused: only ids, hashes, source names and ISO dates may reach a query.
 
-const TABLES = new Set(['Tenants', 'Memberships', 'Brands', 'Items', 'Runs', 'SourceQuota', 'Locks', 'Audit', 'RateLimit']);
-const TENANT_SCOPED = new Set(['Memberships', 'Brands', 'Items', 'Runs', 'Audit']);
+const TABLES = new Set(['Tenants', 'Memberships', 'Brands', 'Items', 'Runs', 'SourceQuota', 'Locks', 'Audit', 'RateLimit', 'Filters']);
+const TENANT_SCOPED = new Set(['Memberships', 'Brands', 'Items', 'Runs', 'Audit', 'Filters']);
 const COLUMN = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
 const SAFE_VALUE = /^[A-Za-z0-9_.:+\- ]{1,100}$/;
 const MAX_ROWS = 300; // ZCQL returns at most 300 rows per query

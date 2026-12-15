@@ -4,6 +4,7 @@ const { makeFetch, makeGetJson } = require('./http');
 const { normalizeItem } = require('./item');
 const { limitsFor } = require('./registry');
 const { rateLimited } = require('./errors');
+const { isExcluded } = require('./exclude');
 
 const PAGE_SIZE = 50;
 const MAX_ITEMS_PER_PAGE = 200;
@@ -72,6 +73,7 @@ async function runScan({ sources, store, quota, tenantId, brand, env = {}, now =
         for (const raw of res.items.slice(0, MAX_ITEMS_PER_PAGE)) {
           let item;
           try { item = normalizeItem(raw); } catch { patch.rejected += 1; continue; }
+          if (isExcluded(item, brand.exclude_terms, brand.exclude_authors)) { patch.rejected += 1; continue; } // dropped before it is stored (ignore word, ignored author or bot account); counted with the rejected items
           const outcome = await store.upsertItem(tenantId, brand.brand_id, sourceId, item);
           patch.items_found += 1;
           if (outcome === 'inserted') patch.items_new += 1;

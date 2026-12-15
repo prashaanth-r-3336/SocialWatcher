@@ -41,7 +41,8 @@ Columns the code reads or writes. `*` = mandatory, `U` = unique. Every table als
 |---|---|
 | Tenants | tenant_id*U, name, status |
 | Memberships | member_key*U, tenant_id*, user_key*, role, label |
-| Brands | brand_key U, brand_id*, tenant_id*, name, terms_json, sources_json, status |
+| Brands | brand_key U, brand_id*, tenant_id*, name, terms_json, exclude_json, exclude_authors_json (text), sources_json, status |
+| Filters | filter_key U (`tenant:brand:filter_id`), filter_id*, tenant_id*, brand_id*, name, source, q, created_by, created_at |
 | Items | item_key*U, tenant_id*, brand_id*, source*, external_id*, url, link, title, snippet, author, author_url, published_at, metrics_json, kind, first_seen, last_seen |
 | Runs | tenant_id*, brand_id*, source, term, status, requests, items_found, items_new, rejected, cursor_json, error, retry_at, started_at, finished_at |
 | SourceQuota | quota_key*U (`<day>:<source>`), source*, day*, used, window_json (unused) |

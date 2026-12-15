@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SocialWatcher</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
   <header>
@@ -16,17 +17,57 @@
     <aside>
       <h2>Brands</h2>
       <ul id="brands"></ul>
+      <button id="new-brand" type="button" hidden>New brand</button>
     </aside>
     <section>
-      <div id="empty" hidden>No brand yet. Ask an admin to add one.</div>
+      <form id="brand-form" hidden autocomplete="off">
+        <h3 id="brand-title">Brand</h3>
+        <label for="bf-name">Name</label>
+        <input id="bf-name" type="text" maxlength="200" required>
+        <label for="brand-terms">Search for (one per line, up to 20)</label>
+        <textarea id="brand-terms" rows="4" maxlength="2200"></textarea>
+        <label for="brand-exclude">Ignore items that mention (one per line, up to 20)</label>
+        <textarea id="brand-exclude" rows="3" maxlength="2200"></textarea>
+        <label for="brand-exclude-authors">Ignore these authors (one per line, up to 20; bot accounts are always ignored)</label>
+        <textarea id="brand-exclude-authors" rows="2" maxlength="2200"></textarea>
+        <fieldset id="bf-sources"><legend>Sources</legend></fieldset>
+        <label id="bf-paused-row"><input id="bf-paused" type="checkbox"> Pause this brand (no scans, the feed stays readable)</label>
+        <p class="muted">Applies to the next scan. Items already stored stay where they are.</p>
+        <button type="submit">Save</button>
+        <button id="brand-cancel" type="button">Cancel</button>
+        <span id="brand-msg" role="status"></span>
+      </form>
+      <div id="empty" hidden>No brand yet. <span id="empty-hint">Ask an admin to add one.</span></div>
       <div id="view" hidden>
         <div class="bar">
           <h2 id="brand-name"></h2>
           <button id="scan" type="button" hidden>Scan now</button>
+          <button id="edit-brand" type="button" hidden>Edit words</button>
+          <a id="export" href="#" hidden>Export CSV</a>
           <span id="scan-msg" role="status"></span>
         </div>
         <p id="terms" class="muted"></p>
+        <p id="ignored" class="muted"></p>
+        <section id="chart">
+          <div class="bar">
+            <h3>Items per day</h3>
+            <span id="range" role="group" aria-label="Time range"></span>
+          </div>
+          <div id="chart-body"></div>
+          <ul id="chart-legend" class="legend"></ul>
+          <p id="chart-note" class="muted"></p>
+        </section>
         <nav id="tabs"></nav>
+        <div id="filters" hidden>
+          <span class="muted">Saved views:</span>
+          <ul id="filter-list"></ul>
+          <button id="filter-save" type="button" hidden>Save this view</button>
+          <form id="filter-form" hidden autocomplete="off">
+            <input id="filter-name" type="text" maxlength="60" placeholder="Name this view" aria-label="Name this view" required>
+            <button type="submit">Save</button>
+            <button id="filter-cancel" type="button">Cancel</button>
+          </form>
+        </div>
         <input id="q" type="search" placeholder="Search these results" maxlength="100" aria-label="Search">
         <p id="attribution" class="muted"></p>
         <ul id="items"></ul>

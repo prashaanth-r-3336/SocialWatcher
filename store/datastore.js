@@ -4,7 +4,7 @@
 // Data Store has no row-level tenant isolation, so every query carries tenant_id and guardTenant refuses any that does not.
 const crypto = require('node:crypto');
 const { guardTenant, MAX_ROWS } = require('./zcql-db');
-const { cleanBrand, checkRole, cleanAudit } = require('./brand');
+const { cleanBrand, cleanFilter, checkRole, cleanAudit } = require('./brand');
 
 const MAX_PURGE_PAGES = 50; // 100 rows a page: at most 5000 rows removed per call
 const SEARCH_SCAN_CAP = 1500; // text search runs here, not in ZCQL (LIKE did not match on these columns), so it looks at the newest 1500 rows
@@ -55,7 +55,7 @@ function createDatastore({ db: rawDb, now = Date.now }) {
   };
 
   const parse = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
-  const brandFromRow = (r) => ({ brand_id: r.brand_id, tenant_id: r.tenant_id, name: r.name, terms: parse(r.terms_json), enabled_sources: parse(r.sources_json), status: r.status || 'active' });
+  const brandFromRow = (r) => ({ brand_id: r.brand_id, tenant_id: r.tenant_id, name: r.name, terms: parse(r.terms_json), exclude_terms: parse(r.exclude_json), exclude_authors: parse(r.exclude_authors_json), enabled_sources: parse(r.sources_json), status: r.status || 'active' });
 
   return {
     async putTenant(tenantId, { name, status = 'active' } = {}) {
@@ -126,7 +126,7 @@ function createDatastore({ db: rawDb, now = Date.now }) {
       need(tenantId);
       const b = cleanBrand(brand);
       const [prev] = await db.find('Brands', { where: { tenant_id: tenantId, brand_id: b.brand_id }, limit: 1 });
-      const row = { brand_key: `${tenantId}:${b.brand_id}`, brand_id: b.brand_id, tenant_id: tenantId, name: b.name, terms_json: JSON.stringify(b.terms), sources_json: JSON.stringify(b.enabled_sources), status: b.status };
+      const row = { brand_key: `${tenantId}:${b.brand_id}`, brand_id: b.brand_id, tenant_id: tenantId, name: b.name, terms_json: JSON.stringify(b.terms), exclude_json: JSON.stringify(b.exclude_terms), exclude_authors_json: JSON.stringify(b.exclude_authors), sources_json: JSON.stringify(b.enabled_sources), status: b.status };
       if (prev) await db.update('Brands', { ...row, ROWID: prev.ROWID });
       else await db.insert('Brands', row);
     },
@@ -134,6 +134,24 @@ function createDatastore({ db: rawDb, now = Date.now }) {
       need(tenantId, brandId);
       const [r] = await db.find('Brands', { where: { tenant_id: tenantId, brand_id: brandId }, limit: 1 });
       return r ? brandFromRow(r) : null;
+    },
+    async putFilter(tenantId, brandId, filter) {
+      need(tenantId, brandId);
+      const f = cleanFilter(filter);
+      await db.insert('Filters', { filter_key: `${tenantId}:${brandId}:${f.filter_id}`, filter_id: f.filter_id, tenant_id: tenantId, brand_id: brandId, name: f.name, source: f.source, q: f.q, created_by: f.created_by, created_at: iso() });
+    },
+    async listFilters(tenantId, brandId) {
+      need(tenantId, brandId);
+      const rows = await db.find('Filters', { where: { tenant_id: tenantId, brand_id: brandId }, orderBy: [['created_at', 'ASC'], ['filter_id', 'ASC']], limit: 100 });
+      return rows.map((r) => ({ filter_id: r.filter_id, name: r.name, source: r.source || '', q: r.q || '', created_at: r.created_at }));
+    },
+    async deleteFilter(tenantId, brandId, filterId) {
+      need(tenantId, brandId);
+      if (!/^[a-f0-9]{10}$/.test(filterId || '')) throw new Error('bad_filter');
+      const [row] = await db.find('Filters', { where: { tenant_id: tenantId, brand_id: brandId, filter_id: filterId }, columns: ['ROWID'], limit: 1 });
+      if (!row) return false;
+      await db.remove('Filters', [String(row.ROWID)]);
+      return true;
     },
     async listBrands(tenantId) {
       need(tenantId);

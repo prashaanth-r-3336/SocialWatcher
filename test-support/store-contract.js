@@ -92,6 +92,42 @@ module.exports = function storeContract(label, makeStore) {
     await assert.rejects(() => s.listRecentRuns(''), /tenant_required/);
   });
 
+  test(`${label}: a brand keeps its ignore words, and a brand saved without them has none`, async () => {
+    const s = makeStore();
+    await s.putBrand('t1', { brand_id: 'b1', name: 'One', terms: ['a'], exclude_terms: ['x', 'y'], enabled_sources: [] });
+    await s.putBrand('t1', { brand_id: 'b2', name: 'Two', terms: ['a'], enabled_sources: [] });
+    assert.deepEqual((await s.getBrand('t1', 'b1')).exclude_terms, ['x', 'y']);
+    assert.deepEqual((await s.getBrand('t1', 'b2')).exclude_terms, []);
+    await s.putBrand('t1', { brand_id: 'b1', name: 'One', terms: ['a'], exclude_terms: [], enabled_sources: [] });
+    assert.deepEqual((await s.getBrand('t1', 'b1')).exclude_terms, []);
+    await s.putBrand('t1', { brand_id: 'b1', name: 'One', terms: ['a'], exclude_authors: ['Some-Bot-Fork', 'x'], enabled_sources: [] });
+    assert.deepEqual((await s.getBrand('t1', 'b1')).exclude_authors, ['Some-Bot-Fork', 'x']);
+    assert.deepEqual((await s.getBrand('t1', 'b2')).exclude_authors, []);
+  });
+
+  test(`${label}: saved filters are kept per brand and team, listed oldest first, and deleted only inside their own team`, async () => {
+    const s = makeStore();
+    const by = userKeyOf('a@example.com');
+    await s.putFilter('t1', 'b1', { filter_id: 'aaaaaaaaaa', name: 'GitHub only', source: 'github', q: '', created_by: by });
+    await s.putFilter('t1', 'b1', { filter_id: 'bbbbbbbbbb', name: 'Outages', source: '', q: 'outage' });
+    await s.putFilter('t1', 'b2', { filter_id: 'cccccccccc', name: 'Other brand', source: 'github', q: '' });
+    await s.putFilter('t2', 'b1', { filter_id: 'aaaaaaaaaa', name: 'Other team, same id', source: 'hackernews', q: '' });
+    assert.deepEqual((await s.listFilters('t1', 'b1')).map((f) => f.name), ['GitHub only', 'Outages']);
+    assert.deepEqual((await s.listFilters('t1', 'b1')).map((f) => [f.source, f.q]), [['github', ''], ['', 'outage']]);
+    assert.deepEqual((await s.listFilters('t2', 'b1')).map((f) => f.name), ['Other team, same id']);
+    assert.equal((await s.listFilters('t1', 'b1'))[0].created_by, undefined); // who saved it is not handed out
+    await assert.rejects(() => s.putFilter('t1', 'b1', { filter_id: 'aaaaaaaaaa', name: 'Again', source: 'github' })); // same id twice in one brand
+    assert.equal(await s.deleteFilter('t1', 'b2', 'aaaaaaaaaa'), false); // wrong brand
+    assert.equal(await s.deleteFilter('t2', 'b1', 'bbbbbbbbbb'), false); // wrong team
+    assert.equal(await s.deleteFilter('t1', 'b1', 'aaaaaaaaaa'), true);
+    assert.deepEqual((await s.listFilters('t1', 'b1')).map((f) => f.name), ['Outages']);
+    assert.equal((await s.listFilters('t2', 'b1')).length, 1); // the other team's same-id filter is untouched
+    await assert.rejects(() => s.putFilter('', 'b1', { filter_id: 'dddddddddd', name: 'x', source: 'github' }), /tenant_required/);
+    await assert.rejects(() => s.putFilter('t1', 'b1', { filter_id: 'dddddddddd', name: 'x' }), /empty_filter/);
+    await assert.rejects(() => s.putFilter('t1', 'b1', { filter_id: 'dddddddddd', name: '', source: 'github' }), /bad_name/);
+    await assert.rejects(() => s.putFilter('t1', 'b1', { filter_id: 'zz', name: 'x', source: 'github' }), /bad_filter/);
+  });
+
   test(`${label}: two teams can use the same brand id without touching each other`, async () => {
     const s = makeStore();
     await s.putBrand('t1', { brand_id: 'catalyst', name: 'One', terms: ['a'], enabled_sources: ['hackernews'] });

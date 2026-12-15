@@ -3,12 +3,16 @@
 // HTTP handler for the app. Pure: identity, storage and sources come in as arguments, so it runs the same in tests and on AppSail.
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { runScan } = require('../core/runner');
 const { limitsFor } = require('../core/registry');
 const { createQuota } = require('../core/quota');
 const { publicError } = require('../core/errors');
 const { sourceHealth } = require('../core/health');
 const { createMemoryLimiter } = require('../core/ratelimit');
+const { toCsv } = require('../core/csv');
+const { buildStats, RANGES } = require('../core/stats');
+const { cleanBrand, cleanFilter } = require('../store/brand');
 const { userKeyOf, cleanEmail, labelOf, ROLES, ID } = require('../store/brand');
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -16,7 +20,12 @@ const SCAN_COOLDOWN_MS = 60000;
 const MAX_MEMBERS = 50;
 // Limits. Per address is a cheap guard before anything else runs; per user is the fair-use limit once signed in.
 // Reads are counted in memory; anything that changes data is counted in the database (writeLimiter), so it survives restarts.
-const LIMITS = { ipPerMinute: 300, readPerMinute: 120, searchCost: 5, writePerHour: 100 };
+const LIMITS = { ipPerMinute: 300, readPerMinute: 120, searchCost: 5, exportCost: 20, statsCost: 10, writePerHour: 100 };
+const STATS_MAX_PAGES = 30; // 100 items a page: the newest 3000 items at most
+const STATS_TTL_MS = 300000;
+const EXPORT_MAX_ROWS = 2000;
+const MAX_BRANDS = 10;
+const MAX_FILTERS = 20; // saved filters per brand
 
 function createApp({ identify, openStore, sources, env = {}, zaid = null, now = Date.now, webDir = path.join(__dirname, 'web'), log = () => {}, fetchImpl, openWriteLimiter = null, limits = LIMITS }) {
   // Static files are read once and served from a fixed list: no path from the request ever reaches the disk.
@@ -25,6 +34,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
     ['/index.html', ['index.html', 'text/html; charset=utf-8']], // where Catalyst's hosted sign-in sends people back to
     ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
     ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+    ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
   ]);
   const staticBody = new Map();
   for (const [route, [file, type]] of files) staticBody.set(route, { type, body: fs.readFileSync(path.join(webDir, file)) });
@@ -32,6 +42,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
   const quota = createQuota({ now });
   const memLimiter = createMemoryLimiter({ now }); // per user (reads and the fallback write counter)
   const ipLimiter = createMemoryLimiter({ now }); // per address, unsigned requests only: its own map so a flood of addresses cannot push users out
+  const statsCache = new Map(); // brand and range -> result, so a chart does not read the database on every visit
   const scanning = new Set();
   const lastScan = new Map();
 
@@ -45,6 +56,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
       'Cache-Control': 'no-store',
+      ...(extra.headers || {}),
     });
     res.end(payload);
   };
@@ -66,6 +78,9 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
     id: s.id, label: s.label, ready: Boolean(s.ready(env).ok),
     terms: { termsUrl: s.terms.termsUrl, attribution: s.terms.attribution || null, retentionDays: s.terms.retentionDays || null, derivedMetricsAllowed: s.terms.derivedMetricsAllowed !== false, checkedOn: s.terms.checkedOn || null },
   });
+  const publicBrand = (b) => ({ brand_id: b.brand_id, name: b.name, terms: b.terms, exclude_terms: b.exclude_terms || [], exclude_authors: b.exclude_authors || [], enabled_sources: b.enabled_sources, status: b.status });
+  const knownSources = (list) => Array.isArray(list) && list.every((id) => typeof id === 'string' && sources.byId.has(id));
+  const brandError = (e) => (['bad_terms', 'bad_exclude', 'bad_exclude_authors', 'exclude_matches_term', 'bad_sources'].includes(e.message) ? e.message : 'bad_brand');
   const int = (v, def, min, max) => {
     if (v === null || v === undefined || v === '') return def;
     const n = Number(v);
@@ -87,7 +102,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
     }
     return null;
   };
-  const readJson = (req, max = 2048) => new Promise((resolve, reject) => {
+  const readJson = (req, max = 8192) => new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', (c) => { size += c.length; if (size > max) { reject(new Error('body_too_large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch { reject(new Error('bad_json')); } });
@@ -119,7 +134,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
       let userKey;
       try { userKey = userKeyOf(who.email); } catch { return fail(res, 401, 'sign_in_required'); }
       // Counted before any storage work. A text search reads several pages from the database, so it costs more.
-      const cost = p.endsWith('/items') && url.searchParams.get('q') ? limits.searchCost : 1;
+      const cost = p.endsWith('/export.csv') ? limits.exportCost : p.endsWith('/stats') ? limits.statsCost : (p.endsWith('/items') && url.searchParams.get('q') ? limits.searchCost : 1);
       const read = await memLimiter.check(`u:${userKey}`, limits.readPerMinute, 60000, cost);
       if (!read.ok) return tooMany(res, read.retryAfterMs);
       if (method !== 'GET') {
@@ -147,7 +162,28 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
       if (p === '/api/sources' && method === 'GET') return send(res, 200, { sources: sources.list.map(publicSource) });
       if (p === '/api/brands' && method === 'GET') {
         const brands = await store.listBrands(tenantId);
-        return send(res, 200, { brands: brands.map((b) => ({ brand_id: b.brand_id, name: b.name, terms: b.terms, enabled_sources: b.enabled_sources, status: b.status })) });
+        return send(res, 200, { brands: brands.map(publicBrand) });
+      }
+      if (p === '/api/brands' && method === 'POST') {
+        // A new brand in this team: its own search words and sources. At most MAX_BRANDS per team.
+        if (!isAdmin) return fail(res, 403, 'admin_only');
+        const csrf = csrfProblem(req);
+        if (csrf) return fail(res, 403, csrf);
+        let body;
+        try { body = await readJson(req); } catch (e) { return fail(res, e.message === 'body_too_large' ? 413 : 400, e.message === 'body_too_large' ? 'too_large' : 'bad_json'); }
+        const id = String(body.brand_id || '');
+        if (!ID.test(id)) return fail(res, 400, 'bad_brand');
+        const name = String(body.name || '').trim();
+        if (!name || name.length > 200) return fail(res, 400, 'bad_name');
+        if (!knownSources(body.enabled_sources) || !body.enabled_sources.length) return fail(res, 400, 'bad_sources');
+        let next;
+        try { next = cleanBrand({ brand_id: id, name, terms: body.terms, exclude_terms: body.exclude_terms, exclude_authors: body.exclude_authors, enabled_sources: body.enabled_sources, status: 'active' }); } catch (e) { return fail(res, 400, brandError(e)); }
+        const existing = await store.listBrands(tenantId);
+        if (existing.length >= MAX_BRANDS) return fail(res, 409, 'brand_limit');
+        if (existing.some((b) => b.brand_id === id)) return fail(res, 409, 'brand_exists');
+        await audit('brand_added', id, name);
+        await store.putBrand(tenantId, next);
+        return send(res, 200, publicBrand(next));
       }
 
       if (p === '/api/health/sources') {
@@ -199,9 +235,41 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
         return fail(res, 404, 'not_found');
       }
 
-      const m = p.match(/^\/api\/brands\/([^/]+)\/(items|runs|scan)$/);
+      // Admins change what a brand searches for and what it ignores. Takes effect on the next scan; stored items are not removed.
+      const edit = p.match(/^\/api\/brands\/([^/]+)$/);
+      if (edit) {
+        if (method !== 'PUT') return fail(res, 405, 'method_not_allowed');
+        if (!isAdmin) return fail(res, 403, 'admin_only');
+        const csrf = csrfProblem(req);
+        if (csrf) return fail(res, 403, csrf);
+        if (!ID.test(edit[1])) return fail(res, 400, 'bad_brand');
+        const current = await store.getBrand(tenantId, edit[1]);
+        if (!current) return fail(res, 404, 'not_found');
+        let body;
+        try { body = await readJson(req); } catch (e) { return fail(res, e.message === 'body_too_large' ? 413 : 400, e.message === 'body_too_large' ? 'too_large' : 'bad_json'); }
+        // Only the fields sent are changed.
+        const change = {};
+        if (body.name !== undefined) { const n = String(body.name).trim(); if (!n || n.length > 200) return fail(res, 400, 'bad_name'); change.name = n; }
+        if (body.terms !== undefined) change.terms = body.terms;
+        if (body.exclude_terms !== undefined) change.exclude_terms = body.exclude_terms;
+        if (body.exclude_authors !== undefined) change.exclude_authors = body.exclude_authors;
+        if (body.enabled_sources !== undefined) {
+          if (!knownSources(body.enabled_sources) || !body.enabled_sources.length) return fail(res, 400, 'bad_sources');
+          change.enabled_sources = body.enabled_sources;
+        }
+        if (body.status !== undefined) { if (body.status !== 'active' && body.status !== 'paused') return fail(res, 400, 'bad_status'); change.status = body.status; }
+        if (!Object.keys(change).length) return fail(res, 400, 'nothing_to_change');
+        let next;
+        try { next = cleanBrand({ ...current, ...change }); } catch (e) { return fail(res, 400, brandError(e)); }
+        await audit('brand_changed', edit[1], `changed: ${Object.keys(change).join(', ')}`);
+        await store.putBrand(tenantId, next);
+        return send(res, 200, publicBrand(next));
+      }
+
+      const m = p.match(/^\/api\/brands\/([^/]+)\/(items|runs|scan|export\.csv|stats|filters)(?:\/([a-f0-9]{10}))?$/);
       if (!m) return fail(res, 404, 'not_found');
-      const [, brandId, action] = m;
+      const [, brandId, action, filterId] = m;
+      if (filterId && action !== 'filters') return fail(res, 404, 'not_found');
       if (!ID.test(brandId)) return fail(res, 400, 'bad_brand');
       const brand = await store.getBrand(tenantId, brandId);
       if (!brand) return fail(res, 404, 'not_found');
@@ -217,12 +285,78 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
         const items = await store.listItems(tenantId, brandId, { source, q, limit, offset });
         return send(res, 200, { items, next_offset: items.length === limit ? offset + limit : null });
       }
+      if (action === 'export.csv') {
+        if (method !== 'GET') return fail(res, 405, 'method_not_allowed');
+        if (!isAdmin) return fail(res, 403, 'admin_only');
+        const source = url.searchParams.get('source') || undefined;
+        if (source && !sources.byId.has(source)) return fail(res, 400, 'bad_source');
+        const q = url.searchParams.get('q') || undefined;
+        if (q && q.length > 100) return fail(res, 400, 'bad_query');
+        await audit('export_downloaded', brandId, `${source || 'all sources'}${q ? ', search' : ''}`);
+        const rows = [];
+        for (let offset = 0; rows.length < EXPORT_MAX_ROWS; offset += 100) {
+          const page = await store.listItems(tenantId, brandId, { source, q, limit: 100, offset });
+          rows.push(...page);
+          if (page.length < 100) break;
+        }
+        const stamp = new Date(now()).toISOString().slice(0, 10);
+        return send(res, 200, toCsv(rows.slice(0, EXPORT_MAX_ROWS)), { type: 'text/csv; charset=utf-8', headers: { 'Content-Disposition': `attachment; filename="${brandId}-${stamp}.csv"` } });
+      }
+      if (action === 'filters') {
+        // Saved views of the feed (a source tab and/or a search text), shared by the team. Anyone in it can use them; admins manage them.
+        const saved = await store.listFilters(tenantId, brandId);
+        if (method === 'GET' && !filterId) return send(res, 200, { filters: saved, limit: MAX_FILTERS });
+        if (!isAdmin) return fail(res, 403, 'admin_only');
+        const csrf = csrfProblem(req);
+        if (csrf) return fail(res, 403, csrf);
+        if (method === 'POST' && !filterId) {
+          let body;
+          try { body = await readJson(req); } catch (e) { return fail(res, e.message === 'body_too_large' ? 413 : 400, e.message === 'body_too_large' ? 'too_large' : 'bad_json'); }
+          const source = body.source === undefined || body.source === null ? '' : String(body.source);
+          if (source && !sources.byId.has(source)) return fail(res, 400, 'bad_source');
+          let f;
+          try { f = cleanFilter({ filter_id: crypto.randomBytes(5).toString('hex'), name: body.name, source, q: body.q, created_by: userKey }); } catch (e) { return fail(res, 400, ['bad_name', 'bad_source', 'bad_query', 'empty_filter'].includes(e.message) ? e.message : 'bad_filter'); }
+          if (saved.length >= MAX_FILTERS) return fail(res, 409, 'filter_limit');
+          await audit('filter_saved', brandId, f.name);
+          await store.putFilter(tenantId, brandId, f);
+          return send(res, 200, { filter_id: f.filter_id, name: f.name, source: f.source, q: f.q });
+        }
+        if (method === 'DELETE' && filterId) {
+          const found = saved.find((x) => x.filter_id === filterId);
+          if (!found) return fail(res, 404, 'not_found');
+          await audit('filter_deleted', brandId, found.name);
+          await store.deleteFilter(tenantId, brandId, filterId);
+          return send(res, 200, { removed: true });
+        }
+        return fail(res, 405, 'method_not_allowed');
+      }
+      if (action === 'stats') {
+        if (method !== 'GET') return fail(res, 405, 'method_not_allowed');
+        const days = int(url.searchParams.get('days'), 30, 1, 365);
+        if (!RANGES.has(days)) return fail(res, 400, 'bad_range');
+        const key = `${tenantId}|${brandId}|${days}`;
+        const hit = statsCache.get(key);
+        if (hit && now() - hit.at < STATS_TTL_MS) return send(res, 200, hit.body);
+        const fromIso = new Date(now() - days * 86400000).toISOString();
+        const rows = [];
+        for (let page = 0; page < STATS_MAX_PAGES; page += 1) {
+          const got = await store.listItems(tenantId, brandId, { limit: 100, offset: page * 100 });
+          rows.push(...got);
+          const last = got[got.length - 1];
+          if (got.length < 100 || (last && last.published_at && last.published_at < fromIso)) break; // newest first: nothing older is needed
+        }
+        const body = { ...buildStats(rows, { days, now: now() }), sampled_items: rows.length, capped: rows.length >= STATS_MAX_PAGES * 100 };
+        statsCache.set(key, { at: now(), body });
+        if (statsCache.size > 200) statsCache.delete(statsCache.keys().next().value);
+        return send(res, 200, body);
+      }
       if (action === 'runs' && method === 'GET') return send(res, 200, { runs: (await store.listRuns(tenantId, brandId, { limit: 50 })).map((r) => ({ ...r, error: publicError(r.error) })) });
 
       if (action === 'scan' && method === 'POST') {
         if (!isAdmin) return fail(res, 403, 'admin_only');
         const csrf = csrfProblem(req);
         if (csrf) return fail(res, 403, csrf);
+        if (brand.status === 'paused') return fail(res, 409, 'brand_paused');
         const key = `${tenantId}|${brandId}`;
         if (scanning.has(key)) return fail(res, 429, 'scan_in_progress');
         if (now() - (lastScan.get(key) || 0) < SCAN_COOLDOWN_MS) return fail(res, 429, 'scan_too_soon');
@@ -235,6 +369,7 @@ function createApp({ identify, openStore, sources, env = {}, zaid = null, now = 
           const skipped = wanted2.filter((id) => !runnable.includes(id));
           const runs = await runScan({ sources, store, quota, tenantId, brand: { ...brand, enabled_sources: runnable }, env, now, fetchImpl, maxPages: 2, log });
           lastScan.set(key, now());
+          for (const d of RANGES) statsCache.delete(`${tenantId}|${brandId}|${d}`); // new items: the next chart is rebuilt
           return send(res, 200, { runs: runs.map((r) => ({ source: r.source, term: r.term, status: r.status, items_found: r.items_found, items_new: r.items_new, error: publicError(r.error) })), skipped_day_limited: skipped });
         } finally {
           scanning.delete(key);

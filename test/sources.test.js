@@ -119,3 +119,51 @@ test('youtube: a spent daily quota pauses until Pacific midnight, and the terms 
   const t = reg.byId.get('youtube').terms;
   assert.deepEqual([t.retentionDays, t.derivedMetricsAllowed, t.keyRequired, t.attribution], [30, false, true, 'Source: YouTube']);
 });
+
+// ---- Stack Overflow
+
+test('stackoverflow: builds the search URL, decodes titles and maps questions; rows without id or link are skipped', async () => {
+  const f = fakeFetch(() => jsonResponse(fixture('stackoverflow-search.json')));
+  const res = await reg.byId.get('stackoverflow').search({ term: 'zoho catalyst', since: '2026-12-01T00:00:00Z', cursor: null, limit: 50 }, ctxFor('stackoverflow', {}, f));
+  const u = url(f);
+  assert.equal(u.hostname, 'api.stackexchange.com');
+  assert.equal(u.pathname, '/2.3/search/advanced');
+  assert.equal(u.searchParams.get('q'), '"zoho catalyst"');
+  assert.equal(u.searchParams.get('site'), 'stackoverflow');
+  assert.equal(u.searchParams.get('page'), '1');
+  assert.equal(u.searchParams.get('fromdate'), String(Date.parse('2026-12-01T00:00:00Z') / 1000));
+  assert.equal(res.items.length, 2);
+  assert.equal(res.next, 2);
+  const [a, b] = res.items.map(normalizeItem);
+  assert.equal(a.external_id, '900001');
+  assert.equal(a.title, 'Uploading a function gives a 413 error on "Zoho Catalyst"');
+  assert.equal(a.snippet, 'Tags: zoho-catalyst, node.js · unanswered');
+  assert.equal(a.author, 'Ana & Co');
+  assert.equal(a.author_url, 'https://stackoverflow.com/users/777/ana-co');
+  assert.equal(a.published_at, new Date(1765700000 * 1000).toISOString());
+  assert.deepEqual(a.metrics, { score: 0, answers: 0, views: 31 });
+  assert.equal(b.snippet, 'Tags: zoho-catalyst · answered');
+  assert.equal(b.author_url, null);
+});
+
+test('stackoverflow: the last page ends the cursor, a bad cursor starts at page 1, and a backoff request pauses the source', async () => {
+  const src = reg.byId.get('stackoverflow');
+  const last = fakeFetch(() => jsonResponse({ items: [], has_more: false }));
+  assert.equal((await src.search({ term: 'x', cursor: 3 }, ctxFor('stackoverflow', {}, last))).next, null);
+  assert.equal(url(last).searchParams.get('page'), '3');
+  const bad = fakeFetch(() => jsonResponse({ items: [], has_more: false }));
+  await src.search({ term: 'x', cursor: 'garbage' }, ctxFor('stackoverflow', {}, bad));
+  assert.equal(url(bad).searchParams.get('page'), '1');
+  const slow = fakeFetch(() => jsonResponse({ items: [], has_more: true, backoff: 30 }));
+  await assert.rejects(() => src.search({ term: 'x' }, ctxFor('stackoverflow', {}, slow)), (e) => e.code === 'RATE_LIMITED' && e.retryAfterMs === 30000);
+});
+
+test('stackoverflow: declares its terms, needs no key, and keeps derived scores off until the terms say otherwise', () => {
+  const s = reg.byId.get('stackoverflow');
+  assert.equal(s.terms.keyRequired, false);
+  assert.equal(s.terms.derivedMetricsAllowed, false);
+  assert.match(s.terms.attribution, /Stack Overflow/);
+  assert.equal(s.terms.checkedOn, '2026-12-15');
+  assert.deepEqual(s.hosts, ['api.stackexchange.com']);
+  assert.equal(s.ready({}).ok, true);
+});

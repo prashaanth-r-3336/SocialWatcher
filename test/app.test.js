@@ -138,7 +138,8 @@ test('app: scanning is admin-only, needs the csrf header, and is rate limited', 
 
 test('app: wrong methods and unknown paths get plain errors', async () => {
   const app = await boot();
-  assert.equal((await app.call('/api/brands', { method: 'POST', user: 'admin@example.com' })).status, 404);
+  assert.equal((await app.call('/api/brands', { method: 'POST', user: 'admin@example.com' })).status, 403); // creating a brand needs the csrf header
+  assert.equal((await app.call('/api/brands', { method: 'DELETE', user: 'admin@example.com' })).status, 404);
   assert.equal((await app.call('/api/brands/catalyst/items', { method: 'POST', user: 'admin@example.com' })).status, 405);
   assert.equal((await app.call('/nope')).status, 404);
   assert.equal((await app.call('/', { method: 'POST' })).status, 405);
@@ -348,4 +349,217 @@ test('runs: viewers only see short error codes, never provider text', async () =
 test('rate limit: a signed-out visitor who hits the address limit still gets the sign-in link in the page script', async () => {
   const js = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'app.js'), 'utf8');
   assert.match(js, /msg === 'rate_limited' && !state\.me/);
+});
+
+test('brand edit: admins change search and ignore words; viewers, other teams and cross-site requests cannot', async () => {
+  const app = await boot();
+  const csrf = { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' };
+  const json = { terms: ['zoho catalyst', 'catalyst serverless'], exclude_terms: ['jobs', 'Hiring'] };
+  assert.equal((await app.call('/api/brands/catalyst', { method: 'PUT', json })).status, 401);
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'viewer@example.com', method: 'PUT', headers: csrf, json })).status, 403);
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'PUT', json })).status, 403); // no csrf header
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'PUT', headers: { ...csrf, 'sec-fetch-site': 'cross-site' }, json })).status, 403);
+  assert.equal((await app.call('/api/brands/secret', { user: 'admin@example.com', method: 'PUT', headers: csrf, json })).status, 404); // another team's brand
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'PUT', headers: csrf, json: { terms: [], exclude_terms: [] } })).body.error, 'bad_terms');
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'PUT', headers: csrf, json: { terms: ['a'], exclude_terms: ['A'] } })).body.error, 'exclude_matches_term');
+  assert.equal((await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'DELETE', headers: csrf })).status, 405);
+  const ok = await app.call('/api/brands/catalyst', { user: 'admin@example.com', method: 'PUT', headers: csrf, json });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body.exclude_terms, ['jobs', 'Hiring']);
+  const brands = (await app.call('/api/brands', { user: 'viewer@example.com' })).body.brands;
+  assert.deepEqual(brands[0].exclude_terms, ['jobs', 'Hiring']);
+  assert.deepEqual(brands[0].enabled_sources, ['hackernews', 'youtube']); // untouched
+  const log = (await app.call('/api/audit', { user: 'admin@example.com' })).body.entries;
+  assert.equal(log[0].action, 'brand_changed');
+  assert.ok(!JSON.stringify(log).includes('admin@example.com')); // masked, never the full address
+  await app.close();
+});
+
+test('export: admins only, follows the source and search filters, is audited, and neutralises formulas', async () => {
+  const app = await boot({ limits: { ipPerMinute: 300, readPerMinute: 1000, searchCost: 5, exportCost: 20, writePerHour: 100 } });
+  await app.store.upsertItem('t1', 'catalyst', 'hackernews', item('2', { title: '=HYPERLINK("http://x","y")', snippet: 'a, "quoted" line' }));
+  await app.store.upsertItem('t1', 'catalyst', 'github', item('3', { title: 'Repo three' }));
+  assert.equal((await app.call('/api/brands/catalyst/export.csv')).status, 401);
+  assert.equal((await app.call('/api/brands/catalyst/export.csv', { user: 'viewer@example.com' })).status, 403);
+  assert.equal((await app.call('/api/brands/secret/export.csv', { user: 'admin@example.com' })).status, 404);
+  assert.equal((await app.call('/api/brands/catalyst/export.csv', { user: 'admin@example.com', method: 'POST', headers: { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' } })).status, 405);
+  assert.equal((await app.call('/api/brands/catalyst/export.csv?source=nope', { user: 'admin@example.com' })).body.error, 'bad_source');
+  const all = await app.call('/api/brands/catalyst/export.csv', { user: 'admin@example.com' });
+  assert.equal(all.status, 200);
+  assert.match(all.headers.get('content-type'), /^text\/csv/);
+  assert.match(all.headers.get('content-disposition'), /^attachment; filename="catalyst-\d{4}-\d{2}-\d{2}\.csv"$/);
+  assert.equal(all.headers.get('cache-control'), 'no-store');
+  assert.ok(all.body.includes(`"'=HYPERLINK(""http://x"",""y"")"`));
+  assert.ok(all.body.includes('Repo three') && all.body.includes('Title 1'));
+  assert.ok(!all.body.includes('Other tenant item')); // other team's data never appears
+  const onlyGithub = await app.call('/api/brands/catalyst/export.csv?source=github', { user: 'admin@example.com' });
+  assert.ok(onlyGithub.body.includes('Repo three') && !onlyGithub.body.includes('Title 1'));
+  const searched = await app.call('/api/brands/catalyst/export.csv?q=quoted', { user: 'admin@example.com' });
+  assert.ok(searched.body.includes('HYPERLINK') && !searched.body.includes('Repo three'));
+  const log = (await app.call('/api/audit', { user: 'admin@example.com' })).body.entries;
+  assert.equal(log.filter((e) => e.action === 'export_downloaded').length, 3); // the three allowed downloads above; refused ones leave no entry
+  await app.close();
+});
+
+test('export: counts as a heavy read against the per-user limit', async () => {
+  const app = await boot({ limits: { ipPerMinute: 300, readPerMinute: 45, searchCost: 5, exportCost: 20, writePerHour: 100 } });
+  assert.equal((await app.call('/api/brands/catalyst/export.csv', { user: 'admin@example.com' })).status, 200);
+  assert.equal((await app.call('/api/brands/catalyst/export.csv', { user: 'admin@example.com' })).status, 200);
+  assert.equal((await app.call('/api/brands/catalyst/export.csv', { user: 'admin@example.com' })).status, 429);
+  await app.close();
+});
+
+test('page: has the edit form and export link, and shows them to admins only', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'app.js'), 'utf8');
+  for (const id of ['edit-brand', 'export', 'brand-form', 'brand-terms', 'brand-exclude']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(js, /\$\('export'\)\.hidden = state\.me\.role !== 'admin'/);
+  assert.match(js, /\$\('edit-brand'\)\.hidden = state\.me\.role !== 'admin'/);
+});
+
+test('brand create: admins add a brand with sources they pick; limits, duplicates and bad input are refused; other teams are untouched', async () => {
+  const app = await boot();
+  const csrf = { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' };
+  const good = { brand_id: 'second', name: 'Second brand', terms: ['alpha', 'beta'], exclude_terms: ['jobs'], enabled_sources: ['hackernews'] };
+  const post = (json, user = 'admin@example.com', headers = csrf) => app.call('/api/brands', { user, method: 'POST', headers, json });
+  assert.equal((await app.call('/api/brands', { method: 'POST', json: good })).status, 401);
+  assert.equal((await post(good, 'viewer@example.com')).status, 403);
+  assert.equal((await post(good, 'admin@example.com', {})).status, 403); // no csrf header
+  assert.equal((await post({ ...good, brand_id: 'bad id!' })).body.error, 'bad_brand');
+  assert.equal((await post({ ...good, name: '  ' })).body.error, 'bad_name');
+  assert.equal((await post({ ...good, enabled_sources: [] })).body.error, 'bad_sources');
+  assert.equal((await post({ ...good, enabled_sources: ['nosuch'] })).body.error, 'bad_sources');
+  assert.equal((await post({ ...good, terms: [] })).body.error, 'bad_terms');
+  assert.equal((await post({ ...good, exclude_terms: ['ALPHA'] })).body.error, 'exclude_matches_term');
+  assert.equal((await post({ ...good, brand_id: 'catalyst' })).body.error, 'brand_exists');
+  const ok = await post(good);
+  assert.equal(ok.status, 200);
+  assert.deepEqual([ok.body.brand_id, ok.body.status, ok.body.enabled_sources, ok.body.exclude_terms], ['second', 'active', ['hackernews'], ['jobs']]);
+  assert.equal((await app.call('/api/brands', { user: 'other@example.com' })).body.brands.length, 1); // team two still has only its own
+  for (let i = 0; i < 8; i += 1) assert.equal((await post({ ...good, brand_id: `extra${i}`, name: `Extra ${i}` })).status, 200);
+  assert.equal((await post({ ...good, brand_id: 'one-too-many', name: 'Too many' })).body.error, 'brand_limit'); // 10 per team
+  const log = (await app.call('/api/audit', { user: 'admin@example.com' })).body.entries;
+  assert.ok(log.some((e) => e.action === 'brand_added' && e.target === 'second'));
+  await app.close();
+});
+
+test('brand edit: name, sources and pause change only what was sent; a paused brand cannot be scanned but can be read', async () => {
+  const app = await boot();
+  const csrf = { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' };
+  const put = (json, user = 'admin@example.com') => app.call('/api/brands/catalyst', { user, method: 'PUT', headers: csrf, json });
+  assert.equal((await put({})).body.error, 'nothing_to_change');
+  assert.equal((await put({ name: '' })).body.error, 'bad_name');
+  assert.equal((await put({ enabled_sources: [] })).body.error, 'bad_sources');
+  assert.equal((await put({ enabled_sources: ['nosuch'] })).body.error, 'bad_sources');
+  assert.equal((await put({ status: 'deleted' })).body.error, 'bad_status');
+  const renamed = await put({ name: 'Catalyst renamed', enabled_sources: ['hackernews'] });
+  assert.deepEqual([renamed.body.name, renamed.body.enabled_sources, renamed.body.terms], ['Catalyst renamed', ['hackernews'], ['zoho catalyst']]);
+  const paused = await put({ status: 'paused' });
+  assert.equal(paused.body.status, 'paused');
+  assert.equal((await app.call('/api/brands/catalyst/scan', { user: 'admin@example.com', method: 'POST', headers: csrf })).body.error, 'brand_paused');
+  assert.equal((await app.call('/api/brands/catalyst/items', { user: 'viewer@example.com' })).status, 200);
+  assert.equal((await put({ status: 'active' })).body.status, 'active');
+  await app.close();
+});
+
+test('page: has a new-brand button, a source picker in the form, a pause option and a favicon', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'index.html'), 'utf8');
+  for (const id of ['new-brand', 'bf-name', 'bf-sources', 'bf-paused']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(html, /rel="icon"/);
+});
+
+test('favicon: served as a file with the right type', async () => {
+  const app = await boot();
+  const r = await app.call('/favicon.svg');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /^image\/svg\+xml/);
+  await app.close();
+});
+
+test('stats: any member can read their own brand chart data; other teams, bad ranges and wrong methods are refused', async () => {
+  const app = await boot({ now: () => Date.parse('2026-12-14T12:00:00Z') });
+  await app.store.upsertItem('t1', 'catalyst', 'github', item('5', { published_at: '2026-12-14T08:00:00Z' }));
+  assert.equal((await app.call('/api/brands/catalyst/stats')).status, 401);
+  assert.equal((await app.call('/api/brands/secret/stats', { user: 'admin@example.com' })).status, 404); // another team's brand
+  assert.equal((await app.call('/api/brands/catalyst/stats?days=5', { user: 'admin@example.com' })).body.error, 'bad_range');
+  assert.equal((await app.call('/api/brands/catalyst/stats', { user: 'admin@example.com', method: 'POST', headers: { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' } })).status, 405);
+  const v = await app.call('/api/brands/catalyst/stats?days=7', { user: 'viewer@example.com' }); // viewers see the same items, so the same chart
+  assert.equal(v.status, 200);
+  assert.equal(v.body.days.length, 7);
+  assert.equal(v.body.range_days, 7);
+  assert.ok(v.body.total >= 1 && v.body.by_source.github === 1);
+  assert.ok(!JSON.stringify(v.body).includes('Other tenant item'));
+  assert.equal((await app.call('/api/brands/catalyst/stats', { user: 'admin@example.com' })).body.range_days, 30); // default range
+  await app.close();
+});
+
+test('stats: results are cached for a few minutes, refreshed after a scan, and cost extra against the rate limit', async () => {
+  let t = Date.parse('2026-12-14T12:00:00Z');
+  const app = await boot({ now: () => t, limits: { ipPerMinute: 300, readPerMinute: 25, searchCost: 5, exportCost: 20, statsCost: 10, writePerHour: 100 } });
+  const first = await app.call('/api/brands/catalyst/stats?days=7', { user: 'admin@example.com' });
+  assert.equal(first.status, 200);
+  await app.store.upsertItem('t1', 'catalyst', 'github', item('6', { published_at: '2026-12-14T09:00:00Z' }));
+  const second = await app.call('/api/brands/catalyst/stats?days=7', { user: 'admin@example.com' });
+  assert.equal(second.body.total, first.body.total); // served from the cache
+  assert.equal((await app.call('/api/brands/catalyst/stats?days=7', { user: 'admin@example.com' })).status, 429); // 3 x 10 > 25
+  t += 301000; // cache expired and the minute window moved on
+  const later = await app.call('/api/brands/catalyst/stats?days=7', { user: 'admin@example.com' });
+  assert.equal(later.body.total, first.body.total + 1);
+  await app.close();
+});
+
+test('page: has the chart, built only with safe DOM calls', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'app.js'), 'utf8');
+  for (const id of ['chart', 'chart-body', 'chart-legend', 'range']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(js, /createElementNS/);
+  assert.ok(!/setAttribute\('style'|\.style\./.test(js), 'the page policy forbids inline styles');
+});
+
+test('saved filters: everyone in the team can read and use them; only admins save or delete; teams and brands stay apart', async () => {
+  const app = await boot();
+  const csrf = { 'x-requested-with': 'socialwatcher', 'sec-fetch-site': 'same-origin' };
+  const A = 'admin@example.com'; const V = 'viewer@example.com';
+  const save = (json, user = A, headers = csrf) => app.call('/api/brands/catalyst/filters', { user, method: 'POST', headers, json });
+  assert.equal((await app.call('/api/brands/catalyst/filters')).status, 401);
+  assert.deepEqual((await app.call('/api/brands/catalyst/filters', { user: V })).body, { filters: [], limit: 20 });
+  assert.equal((await save({ name: 'GitHub only', source: 'github' }, V)).status, 403);
+  assert.equal((await save({ name: 'GitHub only', source: 'github' }, A, {})).status, 403); // no csrf header
+  assert.equal((await save({ name: '', source: 'github' })).body.error, 'bad_name');
+  assert.equal((await save({ name: 'x'.repeat(61), source: 'github' })).body.error, 'bad_name');
+  assert.equal((await save({ name: 'Nothing' })).body.error, 'empty_filter');
+  assert.equal((await save({ name: 'Bad source', source: 'nosuch' })).body.error, 'bad_source');
+  assert.equal((await save({ name: 'Long', q: 'q'.repeat(101) })).body.error, 'bad_query');
+  const one = await save({ name: 'GitHub only', source: 'github' });
+  assert.equal(one.status, 200);
+  assert.match(one.body.filter_id, /^[a-f0-9]{10}$/);
+  const two = await save({ name: 'Outages', source: '', q: 'outage' });
+  assert.equal(two.body.q, 'outage');
+  const seen = (await app.call('/api/brands/catalyst/filters', { user: V })).body.filters;
+  assert.deepEqual(seen.map((f) => f.name), ['GitHub only', 'Outages']);
+  assert.ok(!JSON.stringify(seen).includes('created_by'));
+  assert.equal((await app.call('/api/brands/secret/filters', { user: A })).status, 404); // brand of another team
+  assert.deepEqual((await app.call('/api/brands/secret/filters', { user: 'other@example.com' })).body.filters, []);
+  // delete
+  const del = (id, user = A, headers = csrf) => app.call(`/api/brands/catalyst/filters/${id}`, { user, method: 'DELETE', headers });
+  assert.equal((await del(one.body.filter_id, V)).status, 403);
+  assert.equal((await del(one.body.filter_id, A, {})).status, 403);
+  assert.equal((await del('0123456789')).status, 404);
+  assert.equal((await app.call(`/api/brands/catalyst/items/${one.body.filter_id}`, { user: A })).status, 404); // an id only belongs on /filters
+  assert.equal((await del(one.body.filter_id)).status, 200);
+  assert.deepEqual((await app.call('/api/brands/catalyst/filters', { user: V })).body.filters.map((f) => f.name), ['Outages']);
+  const log = (await app.call('/api/audit', { user: A })).body.entries.map((e) => e.action);
+  assert.ok(log.includes('filter_saved') && log.includes('filter_deleted'));
+  // limit of 20 per brand
+  for (let i = 0; i < 19; i += 1) assert.equal((await save({ name: `F${i}`, q: `word${i}` })).status, 200);
+  assert.equal((await save({ name: 'One too many', q: 'zzz' })).body.error, 'filter_limit');
+  await app.close();
+});
+
+test('page: has the saved-views bar, which applies a view through the same tab and search code and shows delete only to admins', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'app', 'web', 'app.js'), 'utf8');
+  for (const id of ['filters', 'filter-list', 'filter-save', 'filter-form', 'filter-name']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(js, /if \(admin\) \{\s*const del/);
+  assert.match(js, /\$\('filter-save'\)\.hidden = !admin/);
 });

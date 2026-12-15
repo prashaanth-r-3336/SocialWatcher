@@ -28,3 +28,29 @@ th, td { border: 1px solid #dde0e5; padding: .3rem .5rem; text-align: left; font
 .state-paused { color: #8a5a00; font-weight: 600; }
 #member-form { display: flex; gap: .5rem; margin-top: .75rem; }
 #member-form input { flex: 1; max-width: 22rem; }
+
+textarea { font: inherit; width: 100%; max-width: 32rem; padding: .4rem; border: 1px solid #c4c9d0; border-radius: 4px; display: block; margin-bottom: .6rem; }
+#brand-form label { display: block; font-weight: 600; margin: .4rem 0 .2rem; }
+#export { margin-left: .4rem; }
+
+#brand-form { background: #fff; border: 1px solid #c4c9d0; border-radius: 6px; padding: .8rem 1rem; margin-bottom: 1rem; max-width: 36rem; }
+#brand-form input[type="text"] { font: inherit; width: 100%; max-width: 32rem; padding: .4rem; border: 1px solid #c4c9d0; border-radius: 4px; box-sizing: border-box; }
+#bf-sources { border: 1px solid #c4c9d0; border-radius: 4px; margin: .6rem 0; }
+#bf-sources label, #bf-paused-row { display: block; font-weight: 400; margin: .2rem 0; }
+#new-brand { width: 100%; margin-top: .5rem; }
+
+#chart { background: #fff; border: 1px solid #c4c9d0; border-radius: 6px; padding: .6rem 1rem; margin: 1rem 0; max-width: 46rem; }
+#chart h3 { margin: 0; font-size: 1rem; }
+#range { margin-left: auto; display: inline-flex; gap: .25rem; }
+#range button { padding: .2rem .5rem; font-size: .85rem; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: .4rem 0 0; padding: 0; font-size: .85rem; }
+.legend svg { vertical-align: -2px; }
+
+#filters { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .5rem 0; }
+#filter-list { display: contents; }
+#filter-list li { display: inline-flex; }
+#filter-list li button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#filter-list li:has(.del) button:first-child { border-right: 0; }
+#filter-list .del { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: .4rem .5rem; }
+#filter-form { display: inline-flex; gap: .3rem; }
+#filter-form input { font: inherit; padding: .35rem; border: 1px solid #c4c9d0; border-radius: 4px; }

@@ -17,7 +17,7 @@ const { makeSource, jsonResponse, fakeFetch } = require('../test-support/helpers
 
 test('registry loads the real sources, sorted, all valid', () => {
   const reg = loadSources(path.join(__dirname, '..', 'sources'));
-  assert.deepEqual(reg.list.map((s) => s.id), ['github', 'hackernews', 'youtube']);
+  assert.deepEqual(reg.list.map((s) => s.id), ['github', 'hackernews', 'stackoverflow', 'youtube']);
   assert.equal(reg.byId.get('youtube').terms.retentionDays, 30);
 });
 
@@ -251,4 +251,92 @@ test('publicError: only short code-like words reach viewers', () => {
   assert.equal(publicError('not_ready: missing YOUTUBE_API_KEY'), 'not_ready');
   assert.equal(publicError('http_500: https://api.example.com/x?key=abc'), 'error');
   assert.equal(publicError('x'.repeat(60)), 'error');
+});
+
+test('csv: every cell is quoted, quotes doubled, formula starters neutralised, and the file starts with a byte-order mark', () => {
+  const { toCsv, cell } = require('../core/csv');
+  assert.equal(cell('=SUM(A1)'), `"'=SUM(A1)"`);
+  assert.equal(cell('+1'), `"'+1"`);
+  assert.equal(cell('-1'), `"'-1"`);
+  assert.equal(cell('@cmd'), `"'@cmd"`);
+  assert.equal(cell('\tx'), `"'\tx"`);
+  assert.equal(cell('say "hi", ok'), '"say ""hi"", ok"');
+  assert.equal(cell(null), '""');
+  assert.equal(cell('line1\r\nline2'), '"line1\nline2"');
+  const out = toCsv([{ source: 'hackernews', title: '=1+1', metrics: { points: 5 } }]);
+  assert.ok(out.startsWith('﻿source,published_at'));
+  assert.match(out, /"hackernews"/);
+  assert.match(out, /"'=1\+1"/);
+  assert.match(out, /"\{""points"":5\}"/);
+});
+
+test('exclude: matches title or snippet, ignoring case, and nothing when the list is empty', () => {
+  const { isExcluded } = require('../core/exclude');
+  assert.equal(isExcluded({ title: 'Hiring now', snippet: '' }, ['hiring']), true);
+  assert.equal(isExcluded({ title: 'x', snippet: 'We are HIRING' }, ['hiring']), true);
+  assert.equal(isExcluded({ title: 'x', snippet: 'y' }, ['hiring']), false);
+  assert.equal(isExcluded({ title: 'x', snippet: 'y' }, []), false);
+  assert.equal(isExcluded({ title: 'x' }, undefined), false);
+});
+
+test('brand: exclude words are trimmed, de-duplicated, limited, and may not equal a search word', () => {
+  const { cleanBrand } = require('../store/brand');
+  const base = { brand_id: 'b1', name: 'B', terms: ['zoho catalyst'], enabled_sources: [] };
+  assert.deepEqual(cleanBrand({ ...base, exclude_terms: [' jobs ', 'JOBS', '', 'careers'] }).exclude_terms, ['jobs', 'careers']);
+  assert.deepEqual(cleanBrand(base).exclude_terms, []);
+  assert.throws(() => cleanBrand({ ...base, exclude_terms: Array.from({ length: 21 }, (_, i) => `w${i}`) }), /bad_exclude/);
+  assert.throws(() => cleanBrand({ ...base, exclude_terms: ['x'.repeat(101)] }), /bad_exclude/);
+  assert.throws(() => cleanBrand({ ...base, exclude_terms: ['bad\u0000word'] }), /bad_exclude/);
+  assert.throws(() => cleanBrand({ ...base, exclude_terms: ['Zoho Catalyst'] }), /exclude_matches_term/);
+});
+
+test('stats: counts per UTC day and source inside the window, ignores older and undated items, fills empty days', () => {
+  const { buildStats } = require('../core/stats');
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const r = buildStats([
+    { source: 'hackernews', published_at: '2026-12-14T00:00:00Z' },
+    { source: 'github', published_at: '2026-12-14T23:59:59Z' },
+    { source: 'hackernews', published_at: '2026-12-13T10:00:00Z' },
+    { source: 'hackernews', published_at: '2026-12-08T00:00:00Z' }, // first day of a 7-day window
+    { source: 'hackernews', published_at: '2026-12-07T23:59:59Z' }, // one second outside
+    { source: 'hackernews', published_at: '2025-01-01T00:00:00Z' },
+    { source: 'github', published_at: '2027-01-01T00:00:00Z' },    // future: not in the window
+    { source: 'github' },                                          // undated
+    { source: 'github', published_at: 'not a date' },
+  ], { days: 7, now });
+  assert.equal(r.days.length, 7);
+  assert.deepEqual([r.from, r.to], ['2026-12-08', '2026-12-14']);
+  assert.equal(r.total, 4);
+  assert.equal(r.undated, 2);
+  assert.deepEqual(r.by_source, { hackernews: 3, github: 1 });
+  assert.deepEqual(r.days.map((d) => d.total), [1, 0, 0, 0, 0, 1, 2]);
+  assert.deepEqual(r.days[6].by_source, { hackernews: 1, github: 1 });
+  assert.throws(() => buildStats([], { days: 5, now }), /bad_range/);
+  assert.equal(buildStats([], { days: 90, now }).days.length, 90);
+});
+
+test('exclude: bot accounts are always dropped; listed authors match by exact name ignoring case; ignore words still work', () => {
+  const { isExcluded, isBotAuthor } = require('../core/exclude');
+  assert.equal(isBotAuthor('github-actions[bot]'), true);
+  assert.equal(isBotAuthor('Dependabot[BOT]'), true);
+  assert.equal(isBotAuthor('robot-fan'), false);
+  assert.equal(isBotAuthor('bot'), false);
+  assert.equal(isBotAuthor(undefined), false);
+  assert.equal(isExcluded({ author: 'github-actions[bot]', title: 'bump(catalyst-by-zoho)' }, [], []), true);
+  assert.equal(isExcluded({ author: 'imgbot[bot]', title: 'anything' }), true);
+  assert.equal(isExcluded({ author: 'Tejmul', title: 'Zoho Catalyst app' }, [], []), false);
+  assert.equal(isExcluded({ author: 'Tejmul', title: 'x' }, [], ['tejmul']), true);   // ignoring case
+  assert.equal(isExcluded({ author: 'Tejmul2', title: 'x' }, [], ['tejmul']), false);  // exact name, not a prefix
+  assert.equal(isExcluded({ author: 'someone', title: 'This is spam' }, ['spam'], []), true);
+  assert.equal(isExcluded({ title: 'no author at all' }, [], ['x']), false);
+});
+
+test('cleanBrand: ignored authors are trimmed, lose a leading @, are de-duplicated ignoring case, and are limited', () => {
+  const { cleanBrand } = require('../store/brand');
+  const base = { brand_id: 'b1', name: 'B', terms: ['a'], enabled_sources: [] };
+  assert.deepEqual(cleanBrand({ ...base, exclude_authors: [' @Alice ', 'alice', '', 'Bob'] }).exclude_authors, ['Alice', 'Bob']);
+  assert.deepEqual(cleanBrand(base).exclude_authors, []);
+  assert.throws(() => cleanBrand({ ...base, exclude_authors: ['x'.repeat(101)] }), /bad_exclude_authors/);
+  assert.throws(() => cleanBrand({ ...base, exclude_authors: Array.from({ length: 21 }, (_, i) => `u${i}`) }), /bad_exclude_authors/);
+  assert.throws(() => cleanBrand({ ...base, exclude_authors: ['a\nb'] }), /bad_exclude_authors/);
 });

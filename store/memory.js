@@ -2,7 +2,7 @@
 
 // In-memory store used for tests and local runs. Every method takes the tenant first and refuses to run without one.
 // The Data Store version must pass the same contract tests (test-support/store-contract.js).
-const { ID, cleanBrand, checkRole, cleanAudit } = require('./brand');
+const { ID, cleanBrand, cleanFilter, checkRole, cleanAudit } = require('./brand');
 
 function createMemoryStore({ now = Date.now } = {}) {
   const items = new Map();
@@ -10,6 +10,7 @@ function createMemoryStore({ now = Date.now } = {}) {
   const tenants = new Map();
   const members = new Map();
   const brands = new Map();
+  const filters = new Map();
   let seq = 0;
 
   const iso = () => new Date(now()).toISOString();
@@ -37,6 +38,22 @@ function createMemoryStore({ now = Date.now } = {}) {
       if (!/^[a-f0-9]{64}$/.test(userKey || '')) throw new Error('bad_user_key');
       const prev = members.get(`${tenantId}|${userKey}`);
       members.set(`${tenantId}|${userKey}`, { tenant_id: tenantId, user_key: userKey, role: checkRole(role), label: String(label === undefined ? (prev && prev.label) || '' : label).slice(0, 100) });
+    },
+    async putFilter(tenantId, brandId, filter) {
+      need(tenantId, brandId);
+      const f = cleanFilter(filter);
+      const key = `${tenantId}|${brandId}|${f.filter_id}`;
+      if (filters.has(key)) throw new Error('duplicate_value');
+      filters.set(key, { ...f, tenant_id: tenantId, brand_id: brandId, created_at: iso(), n: (seq += 1) });
+    },
+    async listFilters(tenantId, brandId) {
+      need(tenantId, brandId);
+      return [...filters.values()].filter((f) => f.tenant_id === tenantId && f.brand_id === brandId).sort((a, b) => a.n - b.n)
+        .map((f) => ({ filter_id: f.filter_id, name: f.name, source: f.source, q: f.q, created_at: f.created_at }));
+    },
+    async deleteFilter(tenantId, brandId, filterId) {
+      need(tenantId, brandId);
+      return filters.delete(`${tenantId}|${brandId}|${filterId}`);
     },
     async addAudit(tenantId, entry) {
       need(tenantId);

@@ -16,7 +16,7 @@ Each item says what to build, why, and how we know it is done. Order is by depen
 | B1-06 | (DONE 2026-12-11 for the code-fixable findings; see "B1-06 as built") Fix everything the A7 audit confirms as critical or high | Gate for going public | Report re-run shows no confirmed critical or high |
 | B1-07 | (PLAN WRITTEN 2026-12-11 in `docs/PRODUCTION.md`; the Production deploy itself waits for the owner) Production deploy plan: Production environment, ZAID for hosted sign-in, custom-domain certificate, env keys | Only Development exists | Written checklist, then a verified Production deploy approved by the owner |
 | B1-08 | (DONE 2026-12-14 except the Hacker News terms, see `docs/SOURCE-TERMS.md`) Choose a licence; read the Algolia (Hacker News search) and Stack Exchange terms | Repo is public; redisplay rights are unknown | Licence file added; terms recorded in each source file's `terms` block |
-| B1-09 | YouTube API key (project-owned, set as `YOUTUBE_API_KEY` in the environment, never in the repo) | YouTube rows are skipped without it | Next tick stores YouTube items and writes SourceQuota rows; 30-day retention is shown working |
+| B1-09 | (steps written in `docs/YOUTUBE-KEY.md`, waiting for the owner) YouTube API key (project-owned, set as `YOUTUBE_API_KEY` in the environment, never in the repo) | YouTube rows are skipped without it | Next tick stores YouTube items and writes SourceQuota rows; 30-day retention is shown working |
 
 ### B1-06 detail: A7 audit result (2026-12-10: PASS, 0 critical, 0 high, 3 medium, 6 low, 2 info; 0 vulnerable dependencies, no secrets in files or history)
 
@@ -92,6 +92,52 @@ Done: public sign-up closed in the console setting (`public_signup` false; the s
 
 Remaining console-only item: look at the AppSail's Security Rules page once, and note whether a platform rule exists.
 
+### B4-01 and B4-02 as built (2026-12-14, Development)
+
+- **B4-01:** each brand has up to 20 ignore words (100 characters each, no control characters, duplicates removed, not equal to a search word). An item whose title or snippet contains one (any case) is dropped during the scan, before it is stored, and counted with the run's rejected items. Items already stored stay. Admins edit search and ignore words with `PUT /api/brands/<id>` (admin only, CSRF header and Sec-Fetch-Site checked, audited as `brand_changed` with counts only). The page has an "Edit words" form. This also fills a gap found on the way: until now a brand could only be seeded by hand. New Brands column `exclude_json` (text) added live; Production needs it too.
+- **B4-02:** `GET /api/brands/<id>/export.csv` (admin only, optional `source` and `q`, newest 2000 rows, UTF-8 with byte-order mark, every cell quoted, cells starting with = + - @ tab or return get a leading apostrophe so spreadsheets do not run them as formulas). It counts as 20 reads against the per-user limit and is audited as `export_downloaded`. The page has an "Export CSV" link that follows the chosen source tab and search box.
+- Checked live on Development: ignore word saved, read back and restored; an ignore word equal to a search word is refused (400); a write without the header is refused (403); the export returned 217 rows with the expected header; both actions appear in the Activity panel. 103 tests pass.
+- Not done: removing stored items that match a new ignore word; showing how many items were dropped in the scan table.
+
+### B4-13 as built (2026-12-14, Development)
+
+- `POST /api/brands` (admin, CSRF checked, audited as `brand_added`): name, search words, ignore words and at least one known source; the id comes from the name. At most 10 brands per team; a repeated id is refused. `PUT /api/brands/<id>` now changes only the fields sent: name, search words, ignore words, sources, status (active or paused). A paused brand is skipped by the scheduled job, cannot be scanned by hand (409 `brand_paused`), and its feed stays readable.
+- The page has a "New brand" button and one form for create and edit, with a checkbox per source (a source without its key is marked "needs a key, will be skipped") and a pause option. The favicon is now a served file (`/favicon.svg`), which removes the 404 the browser logged on every load.
+- Checked live on Development: form opens with the three sources; empty change, no sources, unknown source and a missing header are all refused; rename plus pause plus source change worked, a scan on the paused brand was refused, and the brand was restored. A live create was not run (there is no delete route, so it would leave a test brand); it is covered by the tests. 107 tests pass.
+- Not done: deleting a brand, and the "dropped items" count in the scan table.
+
+### B4-11 Stack Overflow as built (2026-12-15)
+
+- New source module `sources/stackoverflow.js` (one file, as the registry design intends): phrase search of the Stack Exchange API, newest first, with a `since` date and paging. Each question becomes a post with its title, tags and answered state, the asker's name and profile, and score, answers and views as metrics. No key is needed. Terms read and recorded in `docs/SOURCE-TERMS.md`.
+- Limits: 20 a minute, 150 a day. Like YouTube it is a day-limited source, so only the scheduled job runs it (scan-now skips those). The API's `backoff` field pauses the source.
+- A first real search for "zoho catalyst" returned 35 questions (upload errors, routing, scheduled events): the kind of developer pain point Octolens does not show for this brand. Octolens reports no Stack Overflow mentions for it.
+- It is off until a brand ticks it in the brand form. Derived scores stay off until the terms allow them.
+- Decided against, with reasons: DEV.to has no keyword search; Reddit needs OAuth and non-commercial terms, so it is a decision for the owner.
+
+### Bot and author filter as built (2026-12-15, Development)
+
+- Why: a comparison with Octolens (same brand, 15 Nov to 14 Dec) showed our GitHub feed was mostly automated bump pull requests from `github-actions[bot]` across forks of a plugin directory. They say nothing about what people think of the product, and Octolens does not report them.
+- Rule 1, built in: any item whose author ends in `[bot]` (github-actions, dependabot, imgbot and so on) is dropped before it is stored and counted as rejected. No setting; it applies to every brand and source.
+- Rule 2, per brand: an "Ignore these authors" list (up to 20, exact name ignoring case, a leading @ is removed), editable in the brand form and shown under the brand name. New column `exclude_authors_json` on Brands (in `docs/PRODUCTION.md`).
+- One-off clean-up on Development: 26 stored items from bot accounts deleted (23 github-actions, 1 dependabot, 1 imgbot, 1 railway-app). Items 217 to 192; the last-30-days GitHub count 34 to 25. A scan afterwards stored none of them again.
+- Checked live: the setting saves, de-duplicates, refuses 21 names and restores; a scan found 158 items (earlier scans 150 and 91) and none were new. 118 tests pass.
+- Not built: a "human only" switch, ignoring by author URL, and a delete route for single items.
+
+### B4-03 as built (2026-12-14, Development)
+
+- New table `Filters` (columns in `docs/PRODUCTION.md`; permissions empty, tenant guard applies like the other team tables). A saved view is a name plus a source tab and/or a search text (at least one). Views belong to one brand and are shared by the whole team.
+- `GET /api/brands/<id>/filters` (any member), `POST` (admin, CSRF, audited as `filter_saved`; name up to 60 characters, search up to 100, source must be known, at most 20 per brand, 409 `filter_limit` after that), `DELETE /api/brands/<id>/filters/<id>` (admin, CSRF, audited as `filter_deleted`). The saved-by hash is stored but never returned.
+- The page shows a "Saved views" bar when a brand has any (or the viewer is an admin). Clicking a view sets the source tab and search together, and the active view is marked. Admins get "Save this view" when a tab or search is active, and a delete button on each view.
+- Checked live on Development: API validation and CSRF refusals, create, list, apply both kinds of view in the page, delete; nothing left behind. 115 tests pass.
+- Not built: rename or edit a view, per-user private views, sort order other than oldest first. Alerts and the digest (B4-04, B4-05) can now point at a saved view.
+
+### B4-09 as built (2026-12-14, Development)
+
+- `GET /api/brands/<id>/stats?days=7|30|90` (any member of the team; other values give 400). Items are counted per UTC publish day and source. The server reads the newest items first and stops once it passes the start of the window, never more than 3000 items; the answer says when that cap applied. Undated items are counted separately and not charted. Results are cached for 5 minutes per brand and range and dropped after a scan; each call counts as 10 reads against the per-user limit.
+- The page draws a stacked bar chart with plain SVG elements (no script library, no inline styles, text only through `textContent`), a range switch, a legend with counts, an accessible summary label and a hover title per day.
+- Checked live on Development: 30 days shows 34 items, 90 days 161, all from GitHub. Hacker News has 2 items ever (2019 and 2021) and recent scans find none, so the chart is right and the source is just quiet for these search words. 111 tests pass.
+- Not built: sentiment, per-term breakdown, a data table view, a chart tied to the source tab.
+
 ### B1-01 as built
 
 - An admin types an email and a role (admin or viewer). That person then signs in with Zoho; access follows the verified address. There is no token to forward: the invite is the pre-approved address. Adding the same address again changes the role.
@@ -135,17 +181,18 @@ B1-04, B1-01, B1-02, B1-03, then B1-05; B1-06 as soon as the audit lands; B1-08 
 
 | ID | Item | Why | Size |
 |---|---|---|---|
-| B4-01 | Per-brand exclude terms and required terms | Both products have them; cuts noise with no AI cost | S |
-| B4-02 | CSV export of the feed (admin) | Both export; easy to test | S |
-| B4-03 | Saved filters (name, source, term) | The base for alerts and digests | M |
+| B4-01 | (DONE 2026-12-14: exclude words only; "required terms" not built because a search word already has to match) Per-brand exclude terms and required terms | Both products have them; cuts noise with no AI cost | S |
+| B4-02 | (DONE 2026-12-14) CSV export of the feed (admin) | Both export; easy to test | S |
+| B4-13 | (DONE 2026-12-14) Brand management: create a brand, pick its sources, rename, pause | A team could not add or change a brand without the console | S |
+| B4-03 | (DONE 2026-12-14) Saved filters (name, source, term) | The base for alerts and digests | M |
 | B4-04 | Alert destinations on a saved filter: email, then Slack or Teams, then outgoing webhook | The main gap; Octolens does all three, Brand24 lacks webhooks | L |
 | B4-05 | Weekly digest email per brand | Both have a digest | M |
 | B4-06 | Read-only API with API keys, scopes and an OpenAPI spec (needs B1-03 rate limiting first) | Octolens shows the shape: bearer key, read/write/admin scopes, 429 with Retry-After | L |
 | B4-07 | Spike alert: mentions per day well above the recent average | Brand24 "storm alerts"; no AI needed | M |
 | B4-08 | Sentiment label with manual override | Both have it; start with a simple word-list or QuickML text analytics, check data-centre availability first | M |
-| B4-09 | Volume-over-time and per-source charts | Both have analytics | M |
+| B4-09 | (DONE 2026-12-14: items per day, stacked by source, 7/30/90 days; sentiment and per-term charts not built) Volume-over-time and per-source charts | Both have analytics | M |
 | B4-10 | MCP server over the read API | Both ship one; do after B4-06 | M |
-| B4-11 | Developer sources: Stack Overflow, DEV.to | Octolens covers them, Brand24 does not; our differentiator | M each |
+| B4-11 | (Stack Overflow DONE 2026-12-15; DEV.to and Reddit decided against, see `docs/SOURCE-TERMS.md`) Developer sources: Stack Overflow, DEV.to | Octolens covers them, Brand24 does not; our differentiator | M each |
 | B4-12 | Relevance from a per-brand context text | Octolens' best idea; needs an LLM call per mention, so cost-limited; defer | L |
 
 Rules carried over: the API must treat mention text as untrusted input (Octolens' docs warn about this too); webhooks must sign payloads and never follow redirects to private addresses.

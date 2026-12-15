@@ -35,7 +35,8 @@ All rows carry `tenant_id`; Data Store has no row-level isolation, so every quer
 |---|---|
 | Tenants | tenant_id, name, status |
 | Memberships | tenant_id, user, role (admin or viewer) |
-| Brands | brand_id, tenant_id, name, terms, enabled sources |
+| Filters | filter_key (unique), filter_id, tenant_id, brand_id, name, source, q: a saved view of a brand's feed, shared by the team |
+| Brands | brand_key (unique), brand_id, tenant_id, name, terms, ignore words (exclude_json), ignored authors (exclude_authors_json), enabled sources |
 | Items | item_key (tenant, brand, source, external id), title, url, snippet, author, published_at, metrics, first_seen, last_seen |
 | Runs | run_id, brand, source, term, status, cursor, requests, items found, error, retry time |
 | SourceQuota | day, source, used |

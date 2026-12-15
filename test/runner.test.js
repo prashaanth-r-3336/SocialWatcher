@@ -250,3 +250,19 @@ test('durable quota: two processes creating the same day row at once end up on o
   assert.equal(rows.length, 1);
   assert.equal(Number(rows[0].used), 2);
 });
+
+test('items that mention an exclude word are dropped before storing, ignoring case, and counted as rejected', async () => {
+  const src = makeSource({ id: 'srcx', search: async () => ({ items: [item('x-1', { title: 'Catalyst job opening' }), item('x-2', { title: 'Great Catalyst demo' }), item('x-3', { title: 'plain', snippet: 'a CAREERS page' })], next: null }) });
+  const s = setup([src]);
+  const [run] = await scan(s, { brand: brand({ exclude_terms: ['job', 'careers'] }) });
+  assert.deepEqual([run.items_found, run.items_new, run.rejected], [1, 1, 2]);
+  assert.deepEqual((await s.store.listItems('t1', 'b1')).map((r) => r.title), ['Great Catalyst demo']);
+});
+
+test('items from bot accounts and from ignored authors are dropped before storing and counted as rejected', async () => {
+  const src = makeSource({ id: 'srcy', search: async () => ({ items: [item('y-1', { title: 'bump', author: 'github-actions[bot]' }), item('y-2', { title: 'by a listed author', author: 'Noisy-User' }), item('y-3', { title: 'by a person', author: 'Real-Dev' }), item('y-4', { title: 'no author given' })], next: null }) });
+  const s = setup([src]);
+  const [run] = await scan(s, { brand: brand({ exclude_authors: ['noisy-user'] }) });
+  assert.deepEqual([run.items_found, run.items_new, run.rejected], [2, 2, 2]);
+  assert.deepEqual((await s.store.listItems('t1', 'b1')).map((r) => r.title).sort(), ['by a person', 'no author given']);
+});

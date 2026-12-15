@@ -4,10 +4,10 @@
 // Mimics what was observed on Data Store: equality and "<" filters, ORDER BY with nulls last on DESC, LIMIT offset,count.
 // Column rules copied from the live Development tables (checked 2026-12-11). Data Store refuses an insert that leaves a
 // mandatory column empty or repeats a unique one, so the fake must too, or a missing key only shows up in the cloud.
-const UNIQUE = { Items: ['item_key'], Memberships: ['member_key'], Tenants: ['tenant_id'], Locks: ['lock_key'], SourceQuota: ['quota_key'], Brands: ['brand_key'] };
+const UNIQUE = { Items: ['item_key'], Memberships: ['member_key'], Tenants: ['tenant_id'], Locks: ['lock_key'], SourceQuota: ['quota_key'], Brands: ['brand_key'], Filters: ['filter_key'] };
 const MANDATORY = {
   Items: ['item_key', 'tenant_id', 'brand_id', 'source', 'external_id'], Memberships: ['member_key', 'tenant_id', 'user_key'], Tenants: ['tenant_id'],
-  Locks: ['lock_key'], SourceQuota: ['quota_key', 'source', 'day'], Brands: ['brand_id', 'tenant_id'], Runs: ['tenant_id', 'brand_id'],
+  Locks: ['lock_key'], SourceQuota: ['quota_key', 'source', 'day'], Brands: ['brand_id', 'tenant_id'], Runs: ['tenant_id', 'brand_id'], Filters: ['filter_key', 'tenant_id', 'brand_id', 'filter_id'],
 };
 
 function createFakeDb() {
